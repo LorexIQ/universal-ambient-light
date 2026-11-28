@@ -83,6 +83,8 @@ typedef int (*fn_capture_window)(int, int, int, int, int, int, int, int,
 #define SECURE_RETRY_MS 500
 /* Сколько терпеть ошибки без единого кадра (защищённое состояние не считается) */
 #define ERROR_GIVE_UP_MS 5000
+/* Дополнительные binder-потоки сверх основного потока пула */
+#define BINDER_EXTRA_THREADS 1
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -106,6 +108,35 @@ static int write_all(int fd, const void *buf, size_t len) {
 static int write_pair(uint32_t a, uint32_t b) {
     uint32_t pair[2] = { a, b };
     return write_all(STDOUT_FILENO, pair, sizeof(pair));
+}
+
+/*
+ * libthal_display при загрузке регистрирует в нашем процессе binder-слушателей (смена
+ * режима панели в dispservice, события кодеков и т.п.). Сервисы вызывают их синхронно,
+ * поэтому процессу нужен пул binder-потоков, который эти вызовы примет. Без него вызов
+ * при смене входа или режима панели висит, пока жив процесс, и ТВ всё это время держит
+ * видео заглушённым: звук есть, экран тёмный. Пул запускаем штатно, через libbinder_ndk
+ * (её уже подгрузила libthal_display). Если не вышло — не работаем вовсе: лучше без
+ * подсветки, чем с зависшей картинкой.
+ */
+static int start_binder_thread_pool(void) {
+    void *ndk = dlopen("libbinder_ndk.so", RTLD_NOW);
+    if (!ndk) {
+        LOGE("Cannot load libbinder_ndk.so: %s", dlerror());
+        return -1;
+    }
+    typedef int (*fn_set_max_threads)(uint32_t);
+    typedef void (*fn_start_pool)(void);
+    fn_set_max_threads set_max_threads =
+        (fn_set_max_threads)dlsym(ndk, "ABinderProcess_setThreadPoolMaxThreadCount");
+    fn_start_pool start_pool = (fn_start_pool)dlsym(ndk, "ABinderProcess_startThreadPool");
+    if (!start_pool) {
+        LOGE("Symbol ABinderProcess_startThreadPool not found");
+        return -1;
+    }
+    if (set_max_threads) set_max_threads(BINDER_EXTRA_THREADS);
+    start_pool();
+    return 0;
 }
 
 static long now_ms(void) {
@@ -159,6 +190,11 @@ int main(int argc, char *argv[]) {
         LOGE("Symbol thal_capture_do_capture_window not found");
         dlclose(lib);
         return 3;
+    }
+
+    if (start_binder_thread_pool() < 0) {
+        dlclose(lib);
+        return 4;
     }
 
     /*
