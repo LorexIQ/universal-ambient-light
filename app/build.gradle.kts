@@ -88,6 +88,13 @@ android {
             manifestPlaceholders["firebasePerfDeactivated"] = hasDummyFirebase.toString()
         }
         getByName("release") {
+            // Локальная релизная сборка с фиктивным google-services.json: Firebase Performance
+            // падает на нём в фоне и роняет приложение — выключаем сбор, как в debug
+            val gsFile = file("google-services.json")
+            val hasDummyFirebase = !gsFile.exists() || gsFile.readText().contains("dummy-local-dev")
+            manifestPlaceholders["firebaseCrashlyticsEnabled"] = (!hasDummyFirebase).toString()
+            manifestPlaceholders["firebaseAnalyticsDeactivated"] = hasDummyFirebase.toString()
+            manifestPlaceholders["firebasePerfDeactivated"] = hasDummyFirebase.toString()
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
