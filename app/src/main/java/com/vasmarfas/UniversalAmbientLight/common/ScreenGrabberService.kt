@@ -37,6 +37,7 @@ import com.vasmarfas.UniversalAmbientLight.common.util.AnalyticsHelper
 import com.vasmarfas.UniversalAmbientLight.common.util.AppOptions
 import com.vasmarfas.UniversalAmbientLight.common.util.DelayProfiles
 import com.vasmarfas.UniversalAmbientLight.common.util.ExtraOutputs
+import com.vasmarfas.UniversalAmbientLight.common.util.FadeIn
 import com.vasmarfas.UniversalAmbientLight.common.util.ForegroundApp
 import com.vasmarfas.UniversalAmbientLight.common.util.LedLayout
 import com.vasmarfas.UniversalAmbientLight.common.util.LocalNetworkAccess
@@ -119,6 +120,9 @@ class ScreenGrabberService : Service() {
     private var mDarkFrame: ByteArray? = null
     private val mEndCalibration = Runnable { setCalibrating(false) }
 
+    // Лента разгорается плавно после запуска подсветки и после темноты (сон ТВ), а не вспыхивает
+    private val mFadeIn = FadeIn()
+
     // Таймер сна: подсветка выключается сама, как будто её выключили кнопкой
     private val mSleep = Runnable {
         Log.i(TAG, "Sleep timer elapsed, turning the lighting off")
@@ -153,7 +157,9 @@ class ScreenGrabberService : Service() {
                 mOutput?.sendFrame(dark, width, height)
                 return
             }
-            mOutput?.sendFrame(data, width, height)
+            // Автоподбор задержки меряет свет ленты — разгорание исказило бы замер
+            val frame = if (mCalibrating) data else mFadeIn.apply(data, SystemClock.uptimeMillis())
+            mOutput?.sendFrame(frame, width, height)
         }
 
         override fun clear() {
@@ -992,6 +998,8 @@ class ScreenGrabberService : Service() {
     /** Выход нового энкодера; прежний энкодер при этом отцепляется. */
     private fun newGate(): HyperionThread.HyperionThreadListener {
         mGate?.attached = false
+        // Новый энкодер — запуск подсветки, автозапуск или перезапуск захвата
+        mFadeIn.arm()
         return OutputGate().also { mGate = it }
     }
 
