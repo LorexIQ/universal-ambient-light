@@ -35,6 +35,7 @@ import com.vasmarfas.UniversalAmbientLight.common.network.OutputFanOut
 import com.vasmarfas.UniversalAmbientLight.common.network.OutputType
 import com.vasmarfas.UniversalAmbientLight.common.util.AnalyticsHelper
 import com.vasmarfas.UniversalAmbientLight.common.util.AppOptions
+import com.vasmarfas.UniversalAmbientLight.common.util.BacklightScale
 import com.vasmarfas.UniversalAmbientLight.common.util.DelayProfiles
 import com.vasmarfas.UniversalAmbientLight.common.util.ExtraOutputs
 import com.vasmarfas.UniversalAmbientLight.common.util.FadeIn
@@ -123,6 +124,10 @@ class ScreenGrabberService : Service() {
     // Лента разгорается плавно после запуска подсветки и после темноты (сон ТВ), а не вспыхивает
     private val mFadeIn = FadeIn()
 
+    // Яркость ленты вслед за «Подсветкой» ТВ TCL; опрос раз в секунду во время экранного захвата
+    private val mBacklight = BacklightScale()
+    private var mBacklightWatch: ScheduledExecutorService? = null
+
     // Таймер сна: подсветка выключается сама, как будто её выключили кнопкой
     private val mSleep = Runnable {
         Log.i(TAG, "Sleep timer elapsed, turning the lighting off")
@@ -158,7 +163,12 @@ class ScreenGrabberService : Service() {
                 return
             }
             // Автоподбор задержки меряет свет ленты — разгорание исказило бы замер
-            val frame = if (mCalibrating) data else mFadeIn.apply(data, SystemClock.uptimeMillis())
+            val frame = if (mCalibrating) {
+                data
+            } else {
+                val now = SystemClock.uptimeMillis()
+                mBacklight.apply(mFadeIn.apply(data, now), now)
+            }
             mOutput?.sendFrame(frame, width, height)
         }
 
@@ -428,7 +438,10 @@ class ScreenGrabberService : Service() {
         // Дополнительные контроллеры не участвуют в проверке основного: при самостоятельном
         // тесте не открываем лишних подключений без видеозахвата.
         if (!outputOnly) syncExtraOutputs()
-        if (mCaptureSource == "screen") startAppWatch()
+        if (mCaptureSource == "screen") {
+            startAppWatch()
+            startBacklightWatch()
+        }
 
         mStartError = null
         return true
@@ -573,6 +586,31 @@ class ScreenGrabberService : Service() {
         mAppWatch?.shutdownNow()
         mAppWatch = null
         mForegroundPackage = null
+    }
+
+    private fun startBacklightWatch() {
+        if (mBacklightWatch != null || !TclBacklight.isAvailable()) return
+        mBacklightWatch = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "backlight-watch") }.also {
+            it.scheduleWithFixedDelay(::updateBacklightTarget, 0, BACKLIGHT_WATCH_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun stopBacklightWatch() {
+        mBacklightWatch?.shutdownNow()
+        mBacklightWatch = null
+        mBacklight.setTarget(1f, SystemClock.uptimeMillis())
+    }
+
+    // Настройки читаем на каждом тике: включение и порог подхватываются без отдельного слушателя
+    private fun updateBacklightTarget() {
+        val prefs = Preferences(this)
+        val target = if (prefs.getBoolean(R.string.pref_key_backlight_follow_enabled)) {
+            val backlight = TclBacklight.read() ?: return
+            BacklightScale.target(backlight, prefs.getInt(R.string.pref_key_backlight_follow_min))
+        } else {
+            1f
+        }
+        mBacklight.setTarget(target, SystemClock.uptimeMillis())
     }
 
     private fun onForegroundApp(pkg: String?) {
@@ -840,6 +878,7 @@ class ScreenGrabberService : Service() {
         mHandler?.removeCallbacks(mSleep)
         sSleepAt = 0L
         stopAppWatch()
+        stopBacklightWatch()
         mActiveOptions = null
 
         mStandby?.releaseAll()
@@ -1514,6 +1553,7 @@ class ScreenGrabberService : Service() {
         mLayoutTestOutputOnly = false
         mLayoutTestOutput = ExtraOutputs.MAIN
         stopAppWatch()
+        stopBacklightWatch()
         mNotificationManager?.cancel(NOTIFICATION_ID)
 
         val backend = mActiveBackend
@@ -1888,6 +1928,7 @@ class ScreenGrabberService : Service() {
         private const val FADE_OUT_FRAMES = 3
         private const val FADE_OUT_STEP_MS = 100L
         private const val APP_WATCH_INTERVAL_MS = 3000L
+        private const val BACKLIGHT_WATCH_INTERVAL_MS = 1000L
         private const val MAX_CALIBRATION_MS = 3 * 60 * 1000L
         private const val MAX_DARK_MS = 6000L
 
